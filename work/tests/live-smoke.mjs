@@ -22,7 +22,7 @@ try{
   await touch('touchStart',[{x:btn.x,y:btn.y,id:0}]); await sleep(120); await touch('touchEnd',[]);
   await sleep(500);
   console.log('LIVE PLAYING', JSON.stringify(await state()));
-  const pt = await ev(`(() => { const kids=window.__snowcraft.kids(); const red=kids.find(k=>k.team==='red'); const c=document.getElementById('game').getBoundingClientRect(); return {x:c.x+red.x/960*c.width, y:c.y+(red.y-20)/600*c.height}; })()`);
+  const pt = await ev(`(() => { const kids=window.__snowcraft.kids(); const red=kids.find(k=>k.team==='red'); const c=document.getElementById('game').getBoundingClientRect(); const rot=window.__snowcraft.getState().rotated; return rot ? { x: c.left + c.width/2 + (300-(red.y-20))*(c.height/960), y: c.top + c.height/2 + (red.x-480)*(c.height/960) } : { x: c.x+red.x/960*c.width, y: c.y+(red.y-20)/600*c.height }; })()`);
   await touch('touchStart',[{x:pt.x,y:pt.y,id:1}]); await sleep(250);
   await touch('touchMove',[{x:pt.x-24,y:pt.y-34,id:1}]); await sleep(650);
   console.log('LIVE CHARGING', JSON.stringify(await state()));
