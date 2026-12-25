@@ -29,7 +29,23 @@ if (!CanvasRenderingContext2D.prototype.roundRect) {
 }
 const params = new URLSearchParams(location.search);
 const startLevel = Math.min(10, Math.max(1, parseInt(params.get('level') || '1', 10) || 1));
+const seedParam = params.has('seed') ? (parseInt(params.get('seed'), 10) >>> 0) : null;
+const scoreParam = Math.max(0, parseInt(params.get('score') || '0', 10) || 0);
+// Seeded challenge fields: ?seed=N fixes layouts/personalities for a shared run.
+let runSeed = seedParam !== null ? seedParam : (Math.random() * 4294967295) >>> 0;
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+// Portrait phones: rotate the whole battlefield so the field fills the screen.
+const portraitQuery = matchMedia('(orientation: portrait) and (max-width: 700px)');
+let rotated = portraitQuery.matches;
 const isTouch = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
 
 /* ---------------- dom ---------------- */
@@ -41,14 +57,15 @@ const hintEl = $('hint'), bannerEl = $('banner'), bannerTitle = $('bannerTitle')
 const panelTitle = $('panelTitle'), panelSub = $('panelSub'), panelFine = $('panelFine');
 const primaryBtn = $('primaryBtn'), panelStats = $('panelStats');
 const soundBtn = $('soundBtn'), pauseBtn = $('pauseBtn'), fullBtn = $('fullBtn'), restartBtn = $('restartBtn');
-const shareBtn = $('shareBtn'), srLive = $('srLive');
+const shareBtn = $('shareBtn'), srLive = $('srLive'), scoreShare = $('scoreShare');
 
 /* ---------------- utils ---------------- */
 const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
 const lerp = (a, b, t) => a + (b - a) * t;
-const rand = (a, b) => a + Math.random() * (b - a);
+let randFn = Math.random; // swapped to a seeded generator only while spawning a level
+const rand = (a, b) => a + randFn() * (b - a);
 const dist = (x1, y1, x2, y2) => Math.hypot(x2 - x1, y2 - y1);
-const gauss = () => (Math.random() + Math.random() + Math.random() - 1.5) / 1.5; // ≈N(0,0.4)
+const gauss = () => (randFn() + randFn() + randFn() - 1.5) / 1.5; // ≈N(0,0.4)
 const clampField = (k) => {
   k.x = clamp(k.x, FIELD.x + 16, FIELD.x + FIELD.w - 16);
   k.y = clamp(k.y, FIELD.y + 30, FIELD.y + FIELD.h - 6);
@@ -74,6 +91,7 @@ function ensureAudio() {
   masterGain = actx.createGain();
   masterGain.gain.value = muted ? 0 : 0.85;
   masterGain.connect(actx.destination);
+  startWind();
 }
 function tone(f0, f1, dur, type, vol, delay = 0) {
   if (!actx || muted) return;
@@ -110,14 +128,40 @@ const sfx = {
   win() { [523, 659, 784, 1047].forEach((f, i) => tone(f, f, 0.16, 'triangle', 0.22, i * 0.11)); },
   lose() { [392, 330, 262, 196].forEach((f, i) => tone(f, f * 0.97, 0.2, 'triangle', 0.2, i * 0.14)); },
   pluck() { tone(660, 880, 0.07, 'sine', 0.15); },
+  bird() {
+    const base = 2200 + Math.random() * 1400, n = 2 + (Math.random() * 3 | 0);
+    for (let i = 0; i < n; i++) tone(base * (1 + Math.random() * 0.3), base * 0.75, 0.07, 'sine', 0.045, i * 0.11);
+  },
 };
+// Ambient wind loop, started with the audio context.
+function startWind() {
+  if (!actx || startWind.done) return;
+  startWind.done = true;
+  const len = actx.sampleRate * 3;
+  const buf = actx.createBuffer(1, len, actx.sampleRate);
+  const ch = buf.getChannelData(0);
+  let last = 0;
+  for (let i = 0; i < len; i++) { const w = Math.random() * 2 - 1; last = (last + 0.03 * w) / 1.03; ch[i] = last * 3.2; }
+  const src = actx.createBufferSource(); src.buffer = buf; src.loop = true;
+  const flt = actx.createBiquadFilter(); flt.type = 'lowpass'; flt.frequency.value = 420;
+  const g = actx.createGain(); g.gain.value = 0.05;
+  const lfo = actx.createOscillator(); lfo.frequency.value = 0.09;
+  const lfoG = actx.createGain(); lfoG.gain.value = 0.022;
+  lfo.connect(lfoG); lfoG.connect(g.gain);
+  src.connect(flt); flt.connect(g); g.connect(masterGain);
+  src.start(); lfo.start();
+}
 
 /* ---------------- world state ---------------- */
 let phase = 'attract'; // attract | play | levelclear | endpending | gameover
 let paused = false;
 let level = 1, score = 0;
-let kids = [], balls = [], parts = [], floats = [], prints = [], sparkles = [];
+let kids = [], balls = [], parts = [], floats = [], prints = [], sparkles = [], splats = [];
 let mounds = [];
+let thrown = 0, hits = 0, combo = 0, bestCombo = 0;
+let hitStop = 0;
+let aimLock = null; // green kid locked as target (tap green / hover while holding / Q-E)
+let hasThrown = store.get('snowcraft-thrown') === '1';
 let time = 0;
 let charger = null;        // {kid, t} — player holding to charge
 let grabbed = null;        // kid being dragged by pointer
@@ -138,7 +182,7 @@ function makeKid(team, x, y) {
     seed: Math.random() * 100, walkPhase: rand(0, 6),
     cooldown: 0, cockT: 0, cockDur: 1, planned: null, plannedPower: 0.5,
     tossT: 0, pending: null, hitT: 0, flashT: 0, deadT: 0,
-    powerFrac: 0, agility: rand(0.85, 1.15), bandOff: rand(-20, 40),
+    powerFrac: 0, agility: rand(0.85, 1.15), bandOff: rand(-20, 40), skillMul: rand(0.8, 1.25),
     aiTarget: null, aiStickT: 0, printT: 0, speed: 0,
   };
 }
@@ -169,9 +213,11 @@ function greenSlots(n) {
 const RED_SLOTS = [[545, 352], [692, 298], [602, 458]];
 
 function spawnLevel(n) {
-  level = n; kids = []; balls = []; parts = []; floats = []; prints = [];
-  charger = null; grabbed = null; kbSelected = null; hoverKid = null; aimTarget = null;
+  level = n; kids = []; balls = []; parts = []; floats = []; prints = []; splats = [];
+  charger = null; grabbed = null; kbSelected = null; hoverKid = null; aimTarget = null; aimLock = null;
   transitionT = 0; attractResetT = 0;
+  const prevRand = randFn;
+  randFn = mulberry32((runSeed ^ Math.imul(n + 1, 0x9E3779B9)) >>> 0);
   for (const [x, y] of RED_SLOTS) {
     const k = makeKid('red', x + rand(-16, 16), y + rand(-12, 12));
     kids.push(k);
@@ -187,6 +233,7 @@ function spawnLevel(n) {
   ];
   sparkles = [];
   for (let i = 0; i < 120; i++) sparkles.push({ x: rand(6, W - 6), y: rand(6, H - 6), s: rand(0, 100) });
+  randFn = prevRand;
   updateHud(true);
 }
 
@@ -197,8 +244,9 @@ function spawnBall(fromKid, tx, ty, powerFrac) {
   balls.push({
     sx, sy, tx, ty, t: 0, dur: clamp(0.42 + d / 720, 0.45, 1.25),
     team: fromKid.team, power: powerFrac, peak: clamp(d * 0.34, 26, 110),
-    trailT: 0, x: sx, y: sy, z: 0,
+    trailT: 0, x: sx, y: sy, z: 0, alerted: false,
   });
+  if (phase === 'play' && fromKid.team === 'red') thrown++;
   sfx.whoosh(powerFrac);
 }
 function burst(x, y, n, color, speed, life, size) {
@@ -221,6 +269,8 @@ function floatText(x, y, text, color, size = 21) {
   floats.push({ x, y, text, color, size, t: 0, life: 1.15 });
 }
 function landBall(b) {
+  splats.push({ x: b.tx, y: b.ty, t: 0, life: 6, r: 12 + b.power * 10, seed: rand(0, 9) });
+  if (splats.length > 26) splats.shift();
   const splashR = 30 + b.power * 12;
   burst(b.tx, b.ty - 4, 16, '#ffffff', 150, 0.55, 4.5);
   burst(b.tx, b.ty - 4, 7, '#cfe3f5', 90, 0.5, 3.5);
@@ -248,6 +298,14 @@ function hitKid(v, ball) {
   if (grabbed === v) grabbed = null;
   pointer.down = false;
 
+  // combo: consecutive green hits without a red being hit build a bonus
+  const playerScored = phase === 'play' && ball.team === 'red' && v.team === 'green';
+  if (playerScored) {
+    hits++; combo++; bestCombo = Math.max(bestCombo, combo);
+    hitStop = Math.max(hitStop, v.hp <= 0 ? 0.13 : 0.05);
+  } else if (phase === 'play' && v.team === 'red' && ball.team === 'green') {
+    combo = 0;
+  }
   if (v.hp <= 0) {
     v.state = 'dead'; v.deadT = 0;
     burst(v.x, v.y - 20, 22, '#ffffff', 200, 0.8, 5);
@@ -255,17 +313,21 @@ function hitKid(v, ball) {
     ringP(v.x, v.y, 'rgba(90,130,170,0.8)');
     floatText(v.x, v.y - 78, 'K.O.!', v.team === 'red' ? '#ff5a5e' : '#37d67a', 26);
     sfx.ko(); sfx.chirp(v.team === 'red');
-    if (!shake.done && !reduceMotion) shake.t = 0.25;
-    if (phase === 'play' && v.team === 'green') {
-      score += 500; floatText(v.x, v.y - 104, '+500', '#ffb52e', 20);
+    if (!reduceMotion) shake.t = 0.25;
+    if (playerScored) {
+      const pts = 500 + (combo - 1) * 50;
+      score += pts; floatText(v.x, v.y - 104, `+${pts}`, '#ffb52e', 20);
+      if (combo >= 2) floatText(v.x, v.y - 126, `COMBO x${combo}`, '#ffd76a', 15);
     }
     announce(v.team === 'red' ? 'A red kid is down.' : 'Green kid down!');
     checkEnd();
   } else {
     v.state = 'hit'; v.hitT = v.hp === 1 ? 0.55 : 0.5;
     sfx.chirp(v.team === 'red');
-    if (phase === 'play' && v.team === 'green') {
-      score += 100; floatText(v.x, v.y - 78, '+100', '#ffb52e', 17);
+    if (playerScored) {
+      const pts = 100 + (combo - 1) * 50;
+      score += pts; floatText(v.x, v.y - 78, `+${pts}`, '#ffb52e', 17);
+      if (combo >= 2) floatText(v.x, v.y - 98, `COMBO x${combo}`, '#ffd76a', 14);
     } else if (v.team === 'red' && phase === 'play') {
       floatText(v.x, v.y - 78, 'Ouch!', '#ff5a5e', 16);
     }
@@ -280,7 +342,7 @@ function startToss(k, tx, ty, powerFrac) {
   k.facing = tx >= k.x ? 1 : -1;
 }
 function playerAim(kid, powerFrac) {
-  const target = nearestOpponent(kid);
+  const target = (aimLock && aimLock.hp > 0 && aimLock.team !== kid.team) ? aimLock : nearestOpponent(kid);
   if (!target) return null;
   const d = dist(kid.x, kid.y, target.x, target.y);
   const range = MIN_RANGE + powerFrac * (MAX_RANGE - MIN_RANGE);
@@ -295,7 +357,8 @@ function playerAim(kid, powerFrac) {
 function releaseCharger() {
   if (!charger) return;
   const { kid, t } = charger;
-  charger = null; grabbed = null; pointer.down = false;
+  charger = null; grabbed = null; pointer.down = false; aimLock = null;
+  if (!hasThrown) { hasThrown = true; store.set('snowcraft-thrown', '1'); }
   if (kid.hp <= 0 || kid.state === 'hit' || kid.state === 'daze' || kid.state === 'dead') return;
   const p = clamp(t / CHARGE_TIME, 0, 1);
   kid.powerFrac = 0;
@@ -326,6 +389,14 @@ function actAI(k, dt) {
     if (t && Math.random() < 0.3) { // sometimes pick the second-nearest, like a kid would
       const others = opponentsOf(k).filter(o => o !== t).sort((a, b) => dist(k.x, k.y, a.x, a.y) - dist(k.x, k.y, b.x, b.y));
       if (others[0]) t = others[0];
+    }
+    // Don't pile every throw onto one kid: spread fire when teammates already target them.
+    if (t) {
+      const targetedBy = kids.filter(o => o !== k && o.team === k.team && o.aiTarget === t).length;
+      if (targetedBy >= 2) {
+        const alts = opponentsOf(k).filter(o => o !== t).sort((a, b) => dist(k.x, k.y, a.x, a.y) - dist(k.x, k.y, b.x, b.y));
+        if (alts[0]) t = alts[0];
+      }
     }
     k.aiTarget = t; k.aiStickT = rand(1.6, 3.2);
   }
@@ -362,7 +433,7 @@ function actAI(k, dt) {
       const lead = clamp(0.22 + skill * 0.07, 0.25, 0.88);
       const px = target.x + target.vx * flightDur * lead;
       const py = target.y + target.vy * flightDur * lead;
-      const sigma = clamp(88 - skill * 6.2, 22, 88) * clamp(d / 380, 0.6, 1.35);
+      const sigma = clamp(88 - skill * 6.2, 22, 88) * clamp(d / 380, 0.6, 1.35) * k.skillMul;
       const land = clampPoint(px + gauss() * sigma * 2.2, py + gauss() * sigma * 2.2);
       k.planned = land;
       k.plannedPower = clamp((dist(k.x, k.y, land.x, land.y) - MIN_RANGE) / (MAX_RANGE - MIN_RANGE), 0.08, 1);
@@ -532,6 +603,26 @@ function update(dt) {
     const e = Math.min(1, b.t);
     b.x = lerp(b.sx, b.tx, e); b.y = lerp(b.sy, b.ty, e);
     b.z = Math.sin(Math.PI * e) * b.peak;
+    // Greens who see it coming may sidestep (more likely at low power / high level).
+    if (!b.alerted && b.team === 'red' && e > 0.3) {
+      b.alerted = true;
+      let victim = null, bd = 68;
+      for (const k of kids) {
+        if (k.team !== 'green' || k.hp <= 0) continue;
+        const d = dist(b.tx, b.ty, k.x, k.y);
+        if (d < bd) { bd = d; victim = k; }
+      }
+      if (victim && victim.state !== 'hit' && victim.state !== 'daze' && victim.state !== 'dead') {
+        const pDodge = clamp((0.3 + level * 0.05) * (1.25 - b.power), 0.05, 0.75);
+        if (Math.random() < pDodge) {
+          const tl = dist(b.sx, b.sy, b.tx, b.ty) || 1;
+          const pxn = -(b.ty - b.sy) / tl, pyn = (b.tx - b.sx) / tl;
+          const side = (victim.x - b.tx) * pxn + (victim.y - b.ty) * pyn >= 0 ? 1 : -1;
+          victim.kx += pxn * side * 210; victim.ky += pyn * side * 150;
+          burst(victim.x, victim.y - 6, 5, '#ffffff', 70, 0.35, 2.6);
+        }
+      }
+    }
     b.trailT -= dt;
     if (b.trailT <= 0 && e < 1) {
       b.trailT = 0.03;
@@ -549,6 +640,9 @@ function update(dt) {
   }
   for (let i = floats.length - 1; i >= 0; i--) { const f = floats[i]; f.t += dt; f.y -= 26 * dt; if (f.t >= f.life) floats.splice(i, 1); }
   for (let i = prints.length - 1; i >= 0; i--) { const p = prints[i]; p.t += dt; if (p.t >= p.life) prints.splice(i, 1); }
+  for (let i = splats.length - 1; i >= 0; i--) { const sp = splats[i]; sp.t += dt; if (sp.t >= sp.life) splats.splice(i, 1); }
+  // occasional birdsong (the original cast has bird_tweets / short_chirps)
+  if ((phase === 'play' || phase === 'attract') && Math.random() < dt * 0.06) sfx.bird();
   // snowfall
   for (const f of flakes) {
     f.y += f.spd * dt; f.x += Math.sin(time * 0.8 + f.ph) * 12 * dt + 6 * dt;
@@ -602,6 +696,18 @@ function drawSnowGround() {
     ctx.beginPath(); ctx.ellipse(0, 0, 5, 2.6, 0, 0, Math.PI * 2); ctx.fill();
     ctx.restore();
   }
+  // old snowball splats slowly melt into the field
+  for (const sp of splats) {
+    const a = 0.55 * (1 - sp.t / sp.life);
+    ctx.fillStyle = `rgba(205,228,248,${a})`;
+    ctx.beginPath();
+    ctx.ellipse(sp.x, sp.y, sp.r, sp.r * 0.42, 0.3, 0, Math.PI * 2);
+    ctx.ellipse(sp.x - sp.r * 0.7, sp.y + 2, sp.r * 0.45, sp.r * 0.2, 0.3, 0, Math.PI * 2);
+    ctx.ellipse(sp.x + sp.r * 0.75, sp.y - 1, sp.r * 0.38, sp.r * 0.18, 0.3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = `rgba(255,255,255,${a + 0.15})`;
+    ctx.beginPath(); ctx.ellipse(sp.x - sp.r * 0.2, sp.y - sp.r * 0.12, sp.r * 0.4, sp.r * 0.16, 0.3, 0, Math.PI * 2); ctx.fill();
+  }
   // vignette edges
   const v = ctx.createRadialGradient(W / 2, H / 2, H * 0.42, W / 2, H / 2, H * 0.95);
   v.addColorStop(0, 'rgba(90,130,170,0)'); v.addColorStop(1, 'rgba(90,130,170,0.20)');
@@ -612,7 +718,8 @@ function drawMound(m) {
   ctx.save(); ctx.translate(m.x, m.y);
   // ground shadow the pile sits in
   ctx.fillStyle = 'rgba(110,150,195,0.26)';
-  ctx.beginPath(); ctx.ellipse(5, m.ry * 0.34, m.rx * 1.0, m.ry * 0.34, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(5, m.ry * 0.34, rotated ? m.ry * 0.9 : m.rx * 1.0, rotated ? m.rx * 0.9 : m.ry * 0.34, 0, 0, Math.PI * 2); ctx.fill();
+  if (rotated) ctx.rotate(-Math.PI / 2); // keep the pile dome-up on screen
   const g = ctx.createLinearGradient(0, -m.ry * 1.15, 0, m.ry * 0.5);
   g.addColorStop(0, '#ffffff'); g.addColorStop(0.65, '#eef6fd'); g.addColorStop(1, '#cfE4f6');
   ctx.fillStyle = g;
@@ -773,6 +880,14 @@ function drawKidBody(k) {
   ctx.beginPath(); ctx.roundRect(-12.8, -6.4, 25.6, 5.2, 2.6); ctx.fill();
   const pomBob = Math.sin(time * 3 + k.seed) * 1.2;
   ctx.beginPath(); ctx.arc(-f * 2, -17.5 + pomBob, 5.2, 0, Math.PI * 2); ctx.fill();
+  // team emblem on the hat (shape, not just colour): reds circle, greens diamond
+  ctx.fillStyle = '#ffffff';
+  if (k.team === 'red') {
+    ctx.beginPath(); ctx.arc(0, -9.5, 2.7, 0, Math.PI * 2); ctx.fill();
+  } else {
+    ctx.beginPath();
+    ctx.moveTo(0, -13); ctx.lineTo(3.2, -9.5); ctx.lineTo(0, -6); ctx.lineTo(-3.2, -9.5); ctx.closePath(); ctx.fill();
+  }
   ctx.restore();
 
   // daze stars
@@ -835,6 +950,8 @@ function drawKid(k) {
     ctx.strokeStyle = 'rgba(255,255,255,0.8)'; ctx.lineWidth = 1.6;
     ctx.beginPath(); ctx.ellipse(0, 3, 30 * pulse, 11 * pulse, 0, 0, Math.PI * 2); ctx.stroke();
   }
+  // In portrait the ground plane is rotated; counter-rotate the sprite so the kid stays upright.
+  if (rotated) ctx.rotate(-Math.PI / 2);
   if (k.hp <= 0) drawDeadKid(k); else drawKidBody(k);
   ctx.restore();
 
@@ -874,7 +991,10 @@ function drawKid(k) {
       ctx.moveTo(tx * 0.82, ty * 0.82); ctx.lineTo(tx * 1.2, ty * 1.2); ctx.stroke();
       if (!aim.reachable) {
         ctx.fillStyle = '#ff5a5e'; ctx.font = 'bold 15px system-ui'; ctx.textAlign = 'center';
+        ctx.save();
+        if (rotated) ctx.rotate(-Math.PI / 2);
         ctx.fillText('too far — drag closer', 0, -52);
+        ctx.restore();
       }
     }
     ctx.restore();
@@ -905,16 +1025,16 @@ function drawAimPreview() {
   const pulse = 1 + Math.sin(time * 8) * 0.1;
   ctx.strokeStyle = onTarget ? '#ffb52e' : 'rgba(212,36,39,0.9)';
   ctx.lineWidth = 3.5;
-  ctx.beginPath(); ctx.ellipse(aim.endX, aim.endY, 21 * pulse, 8.5 * pulse, 0, 0, Math.PI * 2); ctx.stroke();
+  ctx.beginPath(); ctx.ellipse(aim.endX, aim.endY, rotated ? 8.5 * pulse : 21 * pulse, rotated ? 21 * pulse : 8.5 * pulse, 0, 0, Math.PI * 2); ctx.stroke();
   ctx.fillStyle = onTarget ? '#ffb52e' : 'rgba(212,36,39,0.85)';
-  ctx.beginPath(); ctx.ellipse(aim.endX, aim.endY, 4.5, 2.2, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(aim.endX, aim.endY, rotated ? 2.2 : 4.5, rotated ? 4.5 : 2.2, 0, 0, Math.PI * 2); ctx.fill();
   ctx.restore();
 }
 function drawBall(b) {
   const r = 4.6 + b.power * 4.2;
   const grow = 0.78 + Math.sin(Math.PI * clamp(b.t, 0, 1)) * 0.45;
   ctx.fillStyle = `rgba(95,130,175,${clamp(0.42 - b.z / 300, 0.12, 0.42)})`;
-  ctx.beginPath(); ctx.ellipse(b.x, b.y + 2, r * 1.15 * grow, r * 0.42 * grow, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(b.x, b.y + 2, rotated ? r * 0.42 * grow : r * 1.15 * grow, rotated ? r * 1.15 * grow : r * 0.42 * grow, 0, 0, Math.PI * 2); ctx.fill();
   const x = b.x, y = b.y - b.z;
   ctx.fillStyle = '#ffffff';
   ctx.beginPath(); ctx.arc(x, y, r * grow, 0, Math.PI * 2); ctx.fill();
@@ -924,10 +1044,20 @@ function drawBall(b) {
   ctx.beginPath(); ctx.arc(x - r * 0.3 * grow, y - r * 0.3 * grow, r * 0.26 * grow, 0, Math.PI * 2); ctx.fill();
 }
 function draw() {
-  const scale = canvas.width / W;
-  ctx.setTransform(scale, 0, 0, scale, 0, 0);
-  ctx.clearRect(0, 0, W, H);
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = '#eef5fc';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.save();
+  if (rotated) {
+    const s = canvas.width / H;
+    ctx.translate(canvas.width / 2, canvas.height / 2);
+    ctx.rotate(Math.PI / 2);
+    ctx.scale(s, s);
+    ctx.translate(-W / 2, -H / 2);
+  } else {
+    const s = canvas.width / W;
+    ctx.scale(s, s);
+  }
   if (shake.t > 0) {
     const m = shake.t * 22;
     ctx.translate(rand(-m, m) * 0.4, rand(-m, m) * 0.4);
@@ -946,7 +1076,7 @@ function draw() {
     const alpha = 1 - p.t / p.life;
     if (p.type === 'ring') {
       ctx.strokeStyle = p.color; ctx.globalAlpha = alpha; ctx.lineWidth = 3;
-      ctx.beginPath(); ctx.ellipse(p.x, p.y, p.r, p.r * 0.38, 0, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.ellipse(p.x, p.y, rotated ? p.r * 0.38 : p.r, rotated ? p.r : p.r * 0.38, 0, 0, Math.PI * 2); ctx.stroke();
     } else if (p.type === 'star') {
       ctx.globalAlpha = alpha; drawStar(p.x, p.y, p.r * (0.6 + alpha * 0.4), p.rot || 0, p.color);
     } else {
@@ -960,7 +1090,7 @@ function draw() {
   for (const f of floats) {
     const pop = f.t < 0.15 ? 0.6 + (f.t / 0.15) * 0.55 : 1.15 - clamp((f.t - 0.15) / 0.2, 0, 1) * 0.15;
     const alpha = f.t > f.life - 0.35 ? (f.life - f.t) / 0.35 : 1;
-    ctx.save(); ctx.translate(f.x, f.y); ctx.scale(pop, pop); ctx.globalAlpha = clamp(alpha, 0, 1);
+    ctx.save(); ctx.translate(f.x, f.y); if (rotated) ctx.rotate(-Math.PI / 2); ctx.scale(pop, pop); ctx.globalAlpha = clamp(alpha, 0, 1);
     ctx.font = `900 ${f.size}px ui-rounded, system-ui, sans-serif`;
     ctx.lineWidth = 5; ctx.strokeStyle = 'rgba(13,36,56,0.85)';
     ctx.strokeText(f.text, 0, 0);
@@ -991,13 +1121,18 @@ let hintCache = '';
 function updateHint() {
   let msg;
   if (phase === 'attract') msg = 'Live demo — press Play, grab a red kid';
-  else if (charger) msg = 'Release to throw · aim for the gold tick';
+  else if (charger) {
+    if (!hasThrown) {
+      const kid = charger.kid;
+      const moved = charger.startX !== undefined ? dist(kid.x, kid.y, charger.startX, charger.startY) : 0;
+      msg = moved > 70 ? 'Step 3: release on the gold tick!' : 'You’ve got one — drag to a good spot while holding; the ring charges';
+    } else msg = 'Release to throw · aim for the gold tick';
+  }
+  else if (phase === 'play' && !hasThrown) msg = 'Step 1: press and hold a red kid';
   else if (phase === 'play') {
     msg = kbSelected && document.activeElement === canvas
       ? 'WASD / arrows move · hold Space to charge · Esc cancels'
-      : (isTouch
-          ? (window.innerHeight > window.innerWidth ? 'Rotate sideways for a bigger field · drag a red kid · hold · release' : 'Drag a red kid · hold to charge · release to throw')
-          : 'Hover a red kid, then drag · hold · release to throw');
+      : (isTouch ? 'Drag a red kid · hold to charge · release to throw' : 'Hover a red kid, then drag · hold · release to throw');
   }
   else msg = hintCache;
   if (msg && msg !== hintCache) { hintEl.textContent = msg; hintCache = msg; }
@@ -1010,14 +1145,17 @@ function showOverlay(mode) {
   overlay.dataset.mode = mode;
   overlay.hidden = false;
   panelStats.hidden = mode === 'start';
+  scoreShare.classList.toggle('show', mode === 'gameover');
   if (mode === 'start') {
     panelTitle.innerHTML = 'SN<span class="o">O</span>W<span class="g">C</span>RAFT';
-    panelSub.textContent = 'Three reds. A field of greens. All-out snowball war.';
+    panelSub.textContent = (scoreParam > 0 && seedParam !== null)
+      ? `Challenge: a friend scored ${scoreParam} — beat it on this exact field.`
+      : 'Three reds. A field of greens. All-out snowball war.';
     panelFine.textContent = 'Grab a red kid, drag & hold to charge, release to throw — longer hold, farther throw. The gold-ringed green is your target; release on the gold tick. Three hits puts a kid down.';
     primaryBtn.innerHTML = '▶&nbsp; PLAY';
   } else if (mode === 'pause') {
     panelTitle.textContent = 'PAUSED';
-    panelSub.textContent = `Level ${level} · Score ${score}`;
+    panelSub.textContent = `Level ${level} · Score ${score} · Accuracy ${thrown ? Math.round(hits / thrown * 100) : 0}% (${hits}/${thrown})`;
     panelFine.textContent = 'The snowball war waits for no one. Well — except now.';
     primaryBtn.innerHTML = '▶&nbsp; RESUME';
   } else if (mode === 'gameover') {
@@ -1025,8 +1163,10 @@ function showOverlay(mode) {
     panelSub.textContent = 'Your reds have been crushed under a wave of snowballs.';
     const isBest = score > best;
     if (isBest) { best = score; store.set('snowcraft-best', String(best)); }
-    panelStats.innerHTML = `<span>Score <span class="liveStats">${score}</span></span><span>·</span><span>Reached level <span class="liveStats">${level}</span></span><span>·</span><span>Best <span class="liveStats">${best}</span></span>`;
+    panelStats.innerHTML = `<span>Score <span class="liveStats">${score}</span></span><span>·</span><span>Reached level <span class="liveStats">${level}</span></span><span>·</span><span>Best <span class="liveStats">${best}</span></span><span>·</span><span>Accuracy <span class="liveStats">${thrown ? Math.round(hits / thrown * 100) : 0}%</span></span><span>·</span><span>Best combo <span class="liveStats">x${Math.max(1, bestCombo)}</span></span>`;
     panelFine.textContent = isBest ? 'New best score! The greens are already gloating.' : `Best score: ${best}. Rematch?`;
+    const challengeUrl = `${location.href.split(/[?#]/)[0]}?level=${level}&seed=${runSeed}&score=${score}`;
+    scoreShare.href = `https://twitter.com/intent/tweet?text=${encodeURIComponent(`I scored ${score} on SnowCraft (level ${level}, accuracy ${thrown ? Math.round(hits / thrown * 100) : 0}%) — beat that:`)}&url=${encodeURIComponent(challengeUrl)}`;
     primaryBtn.innerHTML = '▶&nbsp; PLAY AGAIN';
   }
 }
@@ -1042,7 +1182,8 @@ function gameOver() {
 function startGame(fromLevel) {
   ensureAudio();
   paused = false;
-  score = 0;
+  score = 0; thrown = 0; hits = 0; combo = 0; bestCombo = 0;
+  runSeed = seedParam !== null ? seedParam : (Math.random() * 4294967295) >>> 0;
   spawnLevel(fromLevel || startLevel);
   phase = 'play';
   hideOverlay();
@@ -1062,6 +1203,13 @@ function setPaused(p) {
 /* ---------------- input ---------------- */
 function toVirtual(e) {
   const r = canvas.getBoundingClientRect();
+  if (rotated) {
+    // inverse of the draw rotation: screen x <- virtual y, screen y <- virtual x
+    const f = W / r.height;
+    const sx = e.clientX - (r.left + r.width / 2);
+    const sy = e.clientY - (r.top + r.height / 2);
+    return { x: W / 2 + sy * f, y: H / 2 - sx * f };
+  }
   return {
     x: (e.clientX - r.left) * (W / r.width),
     y: (e.clientY - r.top) * (H / r.height),
@@ -1087,7 +1235,14 @@ canvas.addEventListener('pointerdown', (e) => {
   if (phase === 'attract') { startGame(); return; }
   if (phase !== 'play' || paused) return;
   if (e.button === 2) { cancelCharger(); return; }
-  if (pointer.down) return;
+  if (pointer.down) {
+    // A second finger tapping a green locks it as the throw target.
+    if (e.pointerType === 'touch') {
+      const g = kidAt(p.x, p.y, 'green', 66);
+      if (g) { aimLock = g; sfx.pluck(); }
+    }
+    return;
+  }
   const k = kidAt(p.x, p.y, 'red', isTouch ? 62 : 52);
   if (grabbable(k)) {
     pointer.down = true; pointer.id = e.pointerId;
@@ -1096,7 +1251,7 @@ canvas.addEventListener('pointerdown', (e) => {
     // On touch, ride the kid a little above the finger so they stay visible.
     grabOffset.x = k.x - p.x;
     grabOffset.y = k.y - p.y - (isTouch ? 34 : 0);
-    charger = { kid: k, t: 0 };
+    charger = { kid: k, t: 0, startX: k.x, startY: k.y };
     k.state = 'cock'; k.powerFrac = 0;
     sfx.pluck();
   }
@@ -1107,6 +1262,13 @@ canvas.addEventListener('pointermove', (e) => {
   if (phase === 'play' && !pointer.down && e.pointerType === 'mouse') {
     hoverKid = kidAt(p.x, p.y, 'red', 52);
     canvas.style.cursor = hoverKid ? 'pointer' : 'default';
+  } else if (phase === 'play' && pointer.down && charger && e.pointerType === 'mouse') {
+    // Pointing past your kid at a green while holding locks that target.
+    const kid = charger.kid;
+    if (dist(p.x, p.y, kid.x, kid.y) > 48) {
+      const g = kidAt(p.x, p.y, 'green', 48);
+      if (g) aimLock = g;
+    }
   }
 });
 function endPointer(e) {
@@ -1141,12 +1303,23 @@ window.addEventListener('keydown', (e) => {
     }
     return;
   }
+  if ((key === 'q' || key === 'e') && phase === 'play') {
+    const from = (charger && charger.kid) || kbSelected;
+    const greens = kids.filter(k => k.team === 'green' && k.hp > 0)
+      .sort((a, b) => dist(from ? from.x : W / 2, from ? from.y : H / 2, a.x, a.y) - dist(from ? from.x : W / 2, from ? from.y : H / 2, b.x, b.y));
+    if (greens.length) {
+      const idx = aimLock ? greens.indexOf(aimLock) : -1;
+      aimLock = greens[(idx + (key === 'e' ? 1 : greens.length - 1)) % greens.length];
+      sfx.pluck();
+    }
+    return;
+  }
   if (key === 'escape') { cancelCharger(); if (kbSelected) kbSelected.state = kbSelected.state === 'cock' ? 'ready' : kbSelected.state; return; }
   keys.add(key);
   if (key === ' ' && phase === 'play' && !charger) {
     if (!kbSelected || kbSelected.hp <= 0) selectKbKid(0);
     if (grabbable(kbSelected)) {
-      charger = { kid: kbSelected, t: 0 };
+      charger = { kid: kbSelected, t: 0, startX: kbSelected.x, startY: kbSelected.y };
       kbSelected.state = 'cock'; kbSelected.powerFrac = 0;
     }
   }
@@ -1203,11 +1376,13 @@ shareBtn.href = `https://twitter.com/intent/tweet?text=${encodeURIComponent('Sno
 /* ---------------- sizing & main loop ---------------- */
 function fit() {
   const r = canvas.getBoundingClientRect();
-  if (r.width < 10) return;
+  if (r.width < 10 || r.height < 10) return;
+  rotated = portraitQuery.matches;
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   canvas.width = Math.round(r.width * dpr);
-  canvas.height = Math.round(r.width * (H / W) * dpr);
+  canvas.height = Math.round(r.height * dpr);
 }
+if (portraitQuery.addEventListener) portraitQuery.addEventListener('change', () => setTimeout(fit, 30));
 new ResizeObserver(() => fit()).observe(canvas);
 window.addEventListener('resize', fit);
 document.addEventListener('fullscreenchange', () => setTimeout(fit, 60));
@@ -1232,6 +1407,7 @@ function frame(ts) {
   lastTs = ts;
   if (dt > 0.05) dt = 0.05;
   if (dt < 0) dt = 0;
+  if (hitStop > 0) { hitStop -= dt; dt *= 0.08; } // brief freeze on hit/KO for punch
   if (!paused && phase !== 'gameover') update(dt);
   else if (phase === 'gameover') {
     // keep the field gently alive behind the panel
@@ -1246,9 +1422,10 @@ requestAnimationFrame(frame);
 /* hooks for automated checks */
 window.__snowcraft = {
   getState: () => ({
-    phase, paused, level, score,
+    phase, paused, level, score, seed: runSeed, rotated,
+    thrown, hits, combo, bestCombo,
     reds: alive('red').length, greens: alive('green').length,
-    balls: balls.length, grabbing: grabbed ? 1 : 0, charging: charger ? clamp(charger.t / CHARGE_TIME, 0, 1) : 0,
+    balls: balls.length, grabbing: grabbed ? 1 : 0, lock: aimLock ? 1 : 0, charging: charger ? clamp(charger.t / CHARGE_TIME, 0, 1) : 0,
   }),
   startGame, spawnLevel: (n) => { spawnLevel(n); phase = 'play'; hideOverlay(); },
   kids: () => kids.map(k => ({ team: k.team, x: Math.round(k.x), y: Math.round(k.y), hp: k.hp, state: k.state })),

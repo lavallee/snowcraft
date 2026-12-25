@@ -121,7 +121,10 @@
   }
   .primary:active{transform:translateY(4px);box-shadow:0 4px 0 #8f1417, 0 10px 20px rgba(193,29,32,.35)}
   .panel .fine{margin:12px 0 0;font-size:12px;color:#6b859d;font-weight:600}
-  .panel .vs{display:flex;gap:10px;justify-content:center;margin-top:10px;font-weight:800;font-size:14px}
+  .panel .vs{display:flex;gap:6px 12px;justify-content:center;flex-wrap:wrap;margin-top:10px;font-weight:800;font-size:14px}
+  .shareScore{display:none;margin-top:14px;background:#0d2438;color:#fff;text-decoration:none;font-weight:800;font-size:14px;border-radius:999px;padding:11px 22px}
+  .shareScore.show{display:inline-block}
+  .shareScore:hover{background:#1d4a6e}
   .liveStats{font-variant-numeric:tabular-nums;font-weight:800;color:#33506b}
   /* ---------- Hint + footer ---------- */
   .hint{
@@ -144,6 +147,9 @@
   }
   /* Portrait phones: the 16:10 field is short — the panel must shrink to title + Play. */
   @media (orientation:portrait) and (max-width:700px){
+    /* The field itself rotates: greens at top, reds at bottom, ~1.7x bigger kids. */
+    .stageWrap{width:min(100%, calc((100dvh - 280px) * 0.625))}
+    canvas{aspect-ratio:5/8}
     .panel{padding:12px 16px}
     .panel h1{font-size:26px}
     .panel .sub{font-size:13px;margin:5px 0 0}
@@ -206,6 +212,7 @@
         <button class="primary" id="primaryBtn">▶&nbsp; PLAY</button>
         <div class="vs" id="panelStats" hidden></div>
         <p class="fine" id="panelFine">The green kid in the gold ring is your target. Hit the gold tick on the charge ring for a dead-on throw. Three hits puts a kid down.</p>
+        <a class="shareScore" id="scoreShare" href="https://twitter.com/intent/tweet?text=SnowCraft%20(1999)%20%E2%80%94%20drag%2C%20hold%2C%20release%20to%20throw.%20Play%20it%20here%3A" target="_blank" rel="noopener">Post score on X</a>
       </section>
     </div>
   </main>

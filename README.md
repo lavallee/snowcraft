@@ -24,6 +24,11 @@ You have the **three red kids**. The computer plays the green team.
    the green kid in the **gold ring** is your target, and the **gold tick**
    on the charge ring is the exact power that hits them. If they're out of
    range, drag closer. A tap-and-release just drops the snowball at your feet.
+   To target a specific green (not just the nearest): tap them with a second
+   finger while holding, point past your kid at them with the mouse, or use
+   `Q`/`E`. Greens who see a weak throw coming may sidestep — full-power
+   throws are harder to dodge. Consecutive hits build a combo bonus;
+   getting hit resets it. Your accuracy and best combo show at the end.
 
 Three hits puts any kid down (they get dazed on their last legs). Clear all
 the greens to advance. If all three reds go down, the greens win.
@@ -40,11 +45,21 @@ That table is the original's, recovered from the level data embedded in
 
 - **Touch / mouse:** drag a red kid, hold to charge, release to throw.
   The kid rides slightly above your finger on touch so you can see them.
+  Second-finger tap on a green (or mouse-point past your kid) locks that
+  green as your target.
 - **Keyboard:** `1` `2` `3` or `Tab` select a kid, `WASD`/arrows move,
-  hold `Space` to charge, release to throw, `Esc` cancels, `P` pauses.
+  hold `Space` to charge, release to throw, `Q`/`E` cycle target,
+  `Esc` cancels, `P` pauses.
 - HUD buttons: sound on/off, pause, full screen, restart.
-- Deep links: `?level=5` starts at level 5 (12 greens). Share buttons post
-  the current URL to X.
+- Deep links: `?level=5` starts at level 5 (12 greens). `?seed=N` fixes the
+  field layout + kid personalities for a shared challenge, and the
+  game-over panel's **Post score on X** shares level+seed+score so friends
+  play the identical field. A friend's challenge score shows on the start
+  panel.
+- **Portrait phones:** the whole battlefield rotates upright — greens at
+  the top, reds at the bottom — so kids render ~1.7× bigger than in the
+  letterboxed landscape view. Sprites, mounds, and text stay upright while
+  the ground plane turns.
 
 ## Built for links from X/Twitter
 
@@ -86,13 +101,18 @@ hit2, daze, dead…`, `power 0–8`, `sb 0–9`, `drop`, `splat`, `melt`, sounds
 snowfield look from the preserved screenshot.
 
 **Inferred** (the Lingo bytecode was not decompiled): exact throw aiming —
-this build auto-aims at the nearest green and makes hold-time the skill,
-with a trajectory preview and required-power tick as the modern, playable
-reading of the original rule; 3 hits per kid (from hit→daze→dead frames);
-score values (+100 hit, +500 KO, +1000 level); green AI state machine
-(walk → windup/cock → toss → recover) named after the cast frames, with
-accuracy/speed scaling per level; all art and sound are original procedural
-Canvas/WebAudio, drawn to resemble the screenshot, not ripped sprites.
+this build auto-aims at the nearest green (lockable to a specific green)
+and makes hold-time the skill, with a trajectory preview and
+required-power tick as the modern, playable reading of the original rule;
+3 hits per kid (from hit→daze→dead frames); score values (+100 hit, +500
+KO, +1000 level, combo bonuses); green AI state machine (walk →
+windup/cock → toss → recover) named after the cast frames, with
+accuracy/speed scaling per level, per-kid personalities, sidestep dodges,
+and spread targeting; all art and sound are original procedural
+Canvas/WebAudio (kids carry shape emblems — reds a circle, greens a
+diamond — for colour-blind clarity), drawn to resemble the screenshot, not
+ripped sprites. Portrait rotation, seeds, and stats are modern additions,
+flagged as such here rather than presented as original features.
 
 ## Tech
 
