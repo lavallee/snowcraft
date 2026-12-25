@@ -1,0 +1,27 @@
+[artifact]
+slug = "snowcraft"
+title = "SnowCraft"
+description = "The 1999 Nicholson NY snowball fight, rebuilt for modern browsers — drag a red kid, hold to charge, release to throw. Made to play straight from a link on X."
+kind = "explainer"
+form = "article"
+status = "draft"
+created = "2026-12-25"
+updated = "2026-12-25"
+
+[deploy]
+target = "github-pages"
+
+[deploy.github-pages]
+commit = false
+mode = "workflow"
+own_root = true
+publish_dir = "site"
+subpath = ""
+
+[verify]
+# Browser proof for this raw-site game runs through the system-Chrome CDP
+# harness in work/tests/ (Playwright's bundled Chromium is not installed in
+# the artoo tool env, and its launch timeout stalls every build).
+browser = "never"
+# The game owns its palette/font stack by design (no artoo-kit tokens).
+allow = ["raw-color", "foreign-font"]

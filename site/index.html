@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>SnowCraft — the 1999 snowball fight, in your browser</title>
+<meta name="description" content="Drag a red kid, hold to charge, release to throw. The 1999 Nicholson NY snowball fight rebuilt for modern browsers — tap to play, no download.">
+<meta name="theme-color" content="#0d2438">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<!-- Open Graph / X -->
+<link rel="canonical" href="https://lavallee.github.io/snowcraft/">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://lavallee.github.io/snowcraft/">
+<meta property="og:title" content="SnowCraft — drag, hold, throw">
+<meta property="og:description" content="The 1999 Nicholson NY snowball fight, rebuilt for your phone. 3 reds vs the greens. One tap and you're playing.">
+<meta property="og:image" content="https://lavallee.github.io/snowcraft/og.jpg">
+<meta property="og:site_name" content="SnowCraft">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="SnowCraft — drag, hold, throw">
+<meta name="twitter:description" content="The 1999 Nicholson NY snowball fight, rebuilt for modern browsers. Tap to play — no download.">
+<meta name="twitter:image" content="https://lavallee.github.io/snowcraft/og.jpg">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<style>
+  :root{
+    --ink:#0d2438; --ink2:#123350; --paper:#f4f9ff; --red:#d42427; --green:#159947;
+    --gold:#ffb52e; --muted:#9db8cf; --radius:18px;
+  }
+  *{box-sizing:border-box}
+  html{height:100%}
+  body{
+    margin:0; min-height:100dvh; color:var(--paper);
+    font-family:ui-rounded, "SF Pro Rounded", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    background:
+      radial-gradient(1200px 600px at 50% -10%, #24507a 0%, transparent 60%),
+      radial-gradient(900px 500px at 90% 110%, #173a58 0%, transparent 55%),
+      linear-gradient(180deg,#0d2438 0%, #0a1c2e 100%);
+    overscroll-behavior:none;
+    overflow-x:clip;
+    -webkit-tap-highlight-color:transparent;
+  }
+  .shell{max-width:1120px;margin:0 auto;padding:10px 12px calc(10px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:10px;min-height:100dvh}
+  /* ---------- HUD ---------- */
+  .hud{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:2px 2px 0}
+  .brand{line-height:1;margin-right:auto;flex:0 0 auto;white-space:nowrap}
+  .brand b{white-space:nowrap}
+  .brand b{font-size:clamp(20px,3.4vw,28px);letter-spacing:.14em;font-weight:900;color:#fff;text-shadow:0 2px 0 rgba(0,0,0,.25)}
+  .brand b .o{color:var(--red)} .brand b .g{color:#3ddc74}
+  .brand>span{display:block;font-size:11px;letter-spacing:.18em;color:var(--muted);margin-top:4px;font-weight:600}
+  .hud>*{flex-shrink:0}
+  .stat{background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.14);border-radius:12px;padding:6px 12px;text-align:center;min-width:78px}
+  .stat small{display:block;font-size:10px;letter-spacing:.2em;color:var(--muted);font-weight:700}
+  .stat b{font-size:18px;color:#fff;font-variant-numeric:tabular-nums}
+  .teams{display:flex;gap:14px;align-items:center;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.14);border-radius:12px;padding:8px 14px;font-weight:700;font-size:14px}
+  .team{display:inline-flex;align-items:center;gap:6px}
+  .dot{width:11px;height:11px;border-radius:50%;display:inline-block;box-shadow:inset -2px -2px 0 rgba(0,0,0,.2)}
+  .dot.red{background:var(--red)} .dot.green{background:var(--green)}
+  .btns{display:flex;gap:6px;flex-wrap:wrap}
+  button{font:inherit}
+  .hbtn{
+    appearance:none;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.09);color:#fff;
+    border-radius:999px;padding:8px 14px;font-size:13px;font-weight:700;cursor:pointer;
+  }
+  .hbtn:hover{background:rgba(255,255,255,.17)}
+  .hbtn:focus-visible, .primary:focus-visible, a:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
+  .hbtn[aria-pressed="true"]{background:rgba(255,181,46,.25);border-color:var(--gold)}
+  /* ---------- Stage ---------- */
+  .stageWrap{
+    position:relative;margin:0 auto;width:min(100%, calc((100dvh - 250px) * 1.6));
+    min-width:min(100%, 300px);border-radius:var(--radius);overflow:hidden;
+    box-shadow:0 24px 60px rgba(0,0,0,.5), 0 0 0 1px rgba(255,255,255,.12), inset 0 0 0 1px rgba(13,36,56,.15);
+    background:#eef5fc;touch-action:none;
+  }
+  .stageWrap:fullscreen{width:100%;height:100%;border-radius:0;display:flex;align-items:center;justify-content:center;background:#0a1c2e}
+  .stageWrap:fullscreen canvas{width:auto;height:100%;max-width:100%}
+  canvas{display:block;width:100%;height:auto;aspect-ratio:8/5;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+  canvas:focus{outline:none}
+  .stageWrap:focus-within{box-shadow:0 24px 60px rgba(0,0,0,.5), 0 0 0 3px var(--gold)}
+  /* ---------- Banner ---------- */
+  .banner{
+    position:absolute;left:50%;top:12%;transform:translate(-50%,-8px) scale(.96);text-align:center;
+    pointer-events:none;opacity:0;transition:opacity .25s ease, transform .25s ease;max-width:92%;
+  }
+  .banner.show{opacity:1;transform:translate(-50%,0) scale(1)}
+  .banner .t{font-size:clamp(26px,6vw,52px);font-weight:900;letter-spacing:.06em;color:#fff;
+    text-shadow:0 3px 0 #123350, 0 6px 18px rgba(13,36,56,.45);line-height:1.05}
+  .banner .s{font-size:clamp(13px,2.4vw,18px);font-weight:700;color:#0d2438;background:rgba(255,255,255,.85);
+    display:inline-block;padding:3px 14px;border-radius:999px;margin-top:8px}
+  /* ---------- Overlay panels ---------- */
+  .overlay{
+    position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+    padding:16px;overflow:hidden;background:linear-gradient(180deg, rgba(10,28,46,.10) 40%, rgba(10,28,46,.42) 100%);
+    transition:opacity .3s ease;
+  }
+  /* Start panel is a compact bottom bar, so the live demo stays visible. */
+  .overlay[data-mode="start"]{align-items:flex-end}
+  .overlay[data-mode="start"] .panel{
+    max-width:100%;display:flex;flex-wrap:wrap;align-items:center;gap:6px 18px;
+    text-align:left;padding:14px 18px;
+  }
+  .overlay[data-mode="start"] .panel-head{flex:1 1 auto;min-width:0}
+  .overlay[data-mode="start"] .panel h1{font-size:clamp(24px,3.6vw,34px)}
+  .overlay[data-mode="start"] .panel .sub{margin:4px 0 0}
+  .overlay[data-mode="start"] .primary{width:auto;flex:0 0 auto;margin:0;padding:15px 30px}
+  .overlay[data-mode="start"] .fine{flex:1 1 100%;margin:2px 0 0}
+  .overlay[hidden]{display:none}
+  .panel{
+    background:rgba(250,253,255,.96);color:var(--ink);border-radius:20px;max-width:520px;width:100%;min-width:0;
+    max-height:calc(100% - 8px);overflow:auto;
+    padding:clamp(14px,2.6vw,22px);text-align:center;box-shadow:0 18px 50px rgba(5,18,32,.45);
+    border:1px solid rgba(13,36,56,.12);
+  }
+  .panel h1{margin:0;font-size:clamp(30px,6.4vw,46px);letter-spacing:.09em;font-weight:900;line-height:1}
+  .panel h1 .o{color:var(--red)} .panel h1 .g{color:var(--green)}
+  .panel .sub{margin:8px 0 4px;font-size:clamp(13px,2.6vw,16px);color:#33506b;font-weight:600}
+  .primary{
+    appearance:none;border:0;cursor:pointer;margin-top:14px;width:100%;padding:16px 20px;border-radius:999px;
+    background:linear-gradient(180deg,#e63a3d,#c11d20);color:#fff;font-size:clamp(17px,3vw,20px);font-weight:900;
+    letter-spacing:.08em;box-shadow:0 8px 0 #8f1417, 0 16px 28px rgba(193,29,32,.35);
+  }
+  .primary:active{transform:translateY(4px);box-shadow:0 4px 0 #8f1417, 0 10px 20px rgba(193,29,32,.35)}
+  .panel .fine{margin:12px 0 0;font-size:12px;color:#6b859d;font-weight:600}
+  .panel .vs{display:flex;gap:10px;justify-content:center;margin-top:10px;font-weight:800;font-size:14px}
+  .liveStats{font-variant-numeric:tabular-nums;font-weight:800;color:#33506b}
+  /* ---------- Hint + footer ---------- */
+  .hint{
+    text-align:center;font-size:clamp(13px,2.4vw,15px);font-weight:700;color:#dcebf7;min-height:1.4em;
+  }
+  .hint .key{background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.22);border-radius:6px;padding:1px 7px;font-size:.85em}
+  .notes{margin-top:auto;display:flex;gap:10px;flex-wrap:wrap;align-items:center;justify-content:space-between;
+    border-top:1px solid rgba(255,255,255,.12);padding-top:10px;font-size:12.5px;color:var(--muted);line-height:1.5}
+  .notes a{color:#bcd6ee;font-weight:700;text-decoration:none;border-bottom:1px dotted rgba(188,214,238,.5)}
+  .notes a:hover{color:#fff}
+  .share{display:inline-flex;align-items:center;gap:7px;background:#fff;color:#0d2438!important;border:0!important;
+    border-radius:999px;padding:8px 16px;font-weight:800;font-size:13px}
+  .share:hover{background:var(--gold)}
+  .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+  @media (max-width:560px){
+    .stat{min-width:64px;padding:5px 9px} .stat b{font-size:15px}
+    .teams{padding:6px 10px;gap:9px;font-size:13px}
+    .hbtn{padding:7px 11px;font-size:12px}
+    .overlay{align-items:flex-end;padding:10px}
+  }
+  /* Portrait phones: the 16:10 field is short — the panel must shrink to title + Play. */
+  @media (orientation:portrait) and (max-width:700px){
+    .panel{padding:12px 16px}
+    .panel h1{font-size:26px}
+    .panel .sub{font-size:13px;margin:5px 0 0}
+    .panel .fine{display:none}
+    .primary{margin-top:10px;padding:13px 18px}
+    .overlay[data-mode="start"] .panel{gap:4px 12px;padding:10px 14px}
+    .overlay[data-mode="start"] .panel h1{font-size:24px}
+    .overlay[data-mode="start"] .primary{flex:1 1 130px;width:auto;margin:0;padding:12px 18px}
+  }
+  /* Short landscape phones: give the field almost the whole screen. */
+  @media (orientation:landscape) and (max-height:520px){
+    .shell{gap:6px;padding-top:6px}
+    .brand>span{display:none}
+    .notes{display:none}
+    .hint{font-size:12px}
+    .stageWrap{width:min(100%, calc((100dvh - 92px) * 1.6))}
+    .panel .fine{display:none}
+    .panel h1{font-size:24px}
+    .panel{padding:10px 16px}
+    .primary{margin-top:8px;padding:11px 16px}
+    .overlay[data-mode="start"] .primary{width:auto;margin:0;padding:11px 22px}
+  }
+  @media (prefers-reduced-motion: reduce){
+    .banner,.overlay{transition:none}
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+  <header class="hud">
+    <div class="brand">
+      <b>SN<span class="o">O</span>W<span class="g">C</span>RAFT</b>
+      <span>EST. 1999 · NICHOLSON, NY</span>
+    </div>
+    <div class="stat"><small>LEVEL</small><b id="hudLevel">1</b></div>
+    <div class="stat"><small>SCORE</small><b id="hudScore">0</b></div>
+    <div class="teams" aria-label="Kids still standing">
+      <span class="team"><span class="dot red" aria-hidden="true"></span><span id="hudRed">3</span></span>
+      <span class="team"><span class="dot green" aria-hidden="true"></span><span id="hudGreen">3</span></span>
+    </div>
+    <div class="btns">
+      <button class="hbtn" id="soundBtn" aria-pressed="false" title="Toggle sound">Sound</button>
+      <button class="hbtn" id="pauseBtn" title="Pause (P)">Pause</button>
+      <button class="hbtn" id="fullBtn" title="Full screen">Full screen</button>
+      <button class="hbtn" id="restartBtn" title="Restart from level 1">Restart</button>
+    </div>
+  </header>
+
+  <main class="stageWrap" id="stageWrap">
+    <canvas id="game" width="960" height="600" tabindex="0" role="application"
+      aria-label="SnowCraft game field. Drag a red kid to move them, hold to charge a throw, release to throw a snowball at the green kids. Keyboard: 1 2 3 select, WASD or arrows move, hold Space to charge, release to throw."></canvas>
+    <div class="banner" id="banner" aria-live="polite"><div class="t" id="bannerTitle"></div><div><span class="s" id="bannerSub"></span></div></div>
+
+    <div class="overlay" id="overlay">
+      <section class="panel" aria-labelledby="panelTitle">
+        <div class="panel-head">
+          <h1 id="panelTitle">SN<span class="o">O</span>W<span class="g">C</span>RAFT</h1>
+          <p class="sub" id="panelSub">Three reds. A field of greens. All-out snowball war.</p>
+        </div>
+        <button class="primary" id="primaryBtn">▶&nbsp; PLAY</button>
+        <div class="vs" id="panelStats" hidden></div>
+        <p class="fine" id="panelFine">The green kid in the gold ring is your target. Hit the gold tick on the charge ring for a dead-on throw. Three hits puts a kid down.</p>
+      </section>
+    </div>
+  </main>
+
+  <p class="hint" id="hint">Drag a red kid · hold to charge · release to throw</p>
+
+  <footer class="notes">
+    <span>Faithful browser remake of <b>SnowCraft</b> by Nicholson NY (1999) — grab, hold and throw, level by level (3…12 greens).
+      Inspired by the original preserved at the <a href="https://archive.org/details/snowcraft_201912" target="_blank" rel="noopener">Internet Archive</a>.
+      Mouse, touch &amp; keyboard (<span class="key">1</span><span class="key">2</span><span class="key">3</span> select · <span class="key">WASD</span> move · hold <span class="key">Space</span>). Link your friends in with <span class="key">?level=5</span>.</span>
+    <a class="share" id="shareBtn" href="https://twitter.com/intent/tweet?text=SnowCraft%20(1999)%20%E2%80%94%20drag%2C%20hold%2C%20release%20to%20throw.%20Play%20it%20here%3A" target="_blank" rel="noopener">Post on X</a>
+  </footer>
+  <p class="sr" id="srLive" aria-live="polite"></p>
+</div>
+<script src="game.js" defer></script>
+</body>
+</html>
